@@ -1,0 +1,53 @@
+# Fork-specific CI policy. Review before regenerating or syncing upstream.
+name: Manual release draft
+'on':
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full default branch SHA approved in RELEASE_APPROVED_SHA
+        type: string
+        required: true
+      version:
+        description: Version number without v
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: manual-release
+  cancel-in-progress: false
+jobs:
+  ci:
+    if: github.repository == 'AboutAICoding/forge' && github.ref == 'refs/heads/main' && inputs.sha == github.sha && vars.RELEASE_APPROVED_SHA == github.sha
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: v${{ inputs.version }}
+  publish:
+    needs: ci
+    if: github.repository == 'AboutAICoding/forge' && github.ref == 'refs/heads/main' && inputs.sha == github.sha && vars.RELEASE_APPROVED_SHA == github.sha
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: forge-*
+        merge-multiple: true
+    - name: Check version and publish once
+      shell: bash
+      run: |
+        set -euo pipefail
+        [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+([-+][a-zA-Z0-9.-]+)?$ ]]
+        test "$(gh api "repos/$GH_REPO/commits/$BRANCH" --jq .sha)" = "$GITHUB_SHA"
+        tag=v$VERSION
+        gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name' > versions
+        gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name' >> versions
+        if grep -Fxq "$tag" versions; then echo "Version already exists"; exit 1; fi
+        files=(forge-x86_64-unknown-linux-musl forge-aarch64-unknown-linux-musl forge-x86_64-unknown-linux-gnu forge-aarch64-unknown-linux-gnu forge-x86_64-apple-darwin forge-aarch64-apple-darwin forge-x86_64-pc-windows-msvc.exe forge-aarch64-pc-windows-msvc.exe forge-aarch64-linux-android)
+        for f in "${files[@]}"; do test -s "$f"; done
+        gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --draft --generate-notes "${files[@]}"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        GH_REPO: ${{ github.repository }}
+        BRANCH: main
